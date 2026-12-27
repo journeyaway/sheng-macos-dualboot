@@ -1,0 +1,66 @@
+diff --git a/board.toml b/board.toml
+index 75d9b3f..b41bf56 100644
+--- a/board.toml
++++ b/board.toml
+@@ -371,9 +371,9 @@ ramdisk_max_bytes = 199229440
+ # The macOS seed keeps the Data template's owners, so it is made as root (runtime.py prints the command).
+ "data_seed_tool" = "scripts/make-macos-data-seed.py"
+ "skip_setup" = true
+-# The persistent Data store sits below the 1 GiB log reserve at the end of userdata and must clear the root image
+-# (16.4 GiB with OS, SystemOS, App and their .vroot tables). 215 GiB overlapped it by 36 MiB; 210 GiB leaves 5 GiB.
+-"data_gib" = 210
++# The Data store shares the dedicated unixnu partition with the verified root and the 1 GiB log reserve.
++# 512 GB macOS partition: root image (about 16.4 GiB), 450 GiB Data, 1 GiB reserve and the 4 MiB guard fit.
++"data_gib" = 450
+ # The owner apfs_boot_util for the read-only root container (launchd mount-phase-1/2), with apfs-boot-shim=1.
+ "boot_shims" = true
+ # Mode B Stock Dolby DAP + CS35L43 HALO DSP audio server plug-in in /Library/Audio/Plug-Ins/HAL (Library/ files of addon).
+@@ -423,4 +423,11 @@ ramdisk_max_bytes = 199229440
+ 
+ ["os_overrides"."macos-27.3-26C5035r"."bootimg"]
+ "template" = false
+-"max_image_bytes" = 202375168
++# boot_a / boot_b are 192 MiB on sheng; the macOS boot image carries the embedded payload.
++"max_image_bytes" = 201326592
++
++["os_overrides"."macos-27.3-26C5035r"."userdata"]
++"target_partition" = "unixnu"
++# Planned 512 GB (decimal) macOS partition, expressed in 1 MiB aligned bytes.
++# Re-check against fastboot getvar partition-size:unixnu after partitioning.
++"capacity_bytes" = 511999737856
+diff --git a/package/SourceStorage.cpp b/package/SourceStorage.cpp
+index f156781..31228e6 100644
+--- a/package/SourceStorage.cpp
++++ b/package/SourceStorage.cpp
+@@ -12,6 +12,10 @@
+ #include <kern/thread.h>
+ #include "BootTime.h"
+ 
++#ifndef UNIXNU_SHENG_ROOT_PARTITION
++#define UNIXNU_SHENG_ROOT_PARTITION "userdata"
++#endif
++
+ extern kmod_info_t g_kernel_kmod_info;
+ extern "C" void source_storage_base_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
+ extern "C" void source_storage_ufs_init(void) __asm__("__GLOBAL__sub_I_NativeUfs.cpp");
+@@ -170,7 +174,10 @@ void ufsBench(void)
+   if (!&native_ufs_part_find || !&native_ufs_part_read) { printf("ufsbench: driver exports missing\n"); return; }
+   for (unsigned waited = 0; waited < 300 && !boot_log_rounds; ++waited) IOSleep(100);   // the log writer is running
+   uint32_t lun = 0; uint64_t part = 0, partBlocks = 0;
+-  if (!native_ufs_part_find("userdata", &lun, &part, &partBlocks)) { printf("ufsbench: no userdata\n"); return; }
++  if (!native_ufs_part_find(UNIXNU_SHENG_ROOT_PARTITION, &lun, &part, &partBlocks)) {
++    printf("ufsbench: no " UNIXNU_SHENG_ROOT_PARTITION "\n");
++    return;
++  }
+   uint8_t *probe = static_cast<uint8_t *>(IOMallocAligned(4096, 4096));
+   if (!probe) return;
+   if (&native_ufs_dme_get) {
+@@ -185,7 +192,7 @@ void ufsBench(void)
+     }
+   }
+   const uint64_t first = part + (1ULL << 20) / 4096, blocks = (14304ULL << 20) / 4096;
+-  printf("ufsbench userdata lun=%u first=%llu blocks=%llu region=%llu+%llu\n", lun, (unsigned long long)part,
++  printf("ufsbench " UNIXNU_SHENG_ROOT_PARTITION " lun=%u first=%llu blocks=%llu region=%llu+%llu\n", lun, (unsigned long long)part,
+          (unsigned long long)partBlocks, (unsigned long long)first, (unsigned long long)blocks);
+   BenchWorker *workers = static_cast<BenchWorker *>(IOMallocZero(sizeof(BenchWorker) * 32));
+   if (!workers) { printf("ufsbench: no memory\n"); return; }

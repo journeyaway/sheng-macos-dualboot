@@ -1,0 +1,4 @@
+artifacts/
+diagnostics/
+*.log
+__pycache__/
