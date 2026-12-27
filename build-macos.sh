@@ -10,7 +10,7 @@ fi
 bundle=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 workspace=${1:?Usage: bash build-macos.sh BUILD_WORKSPACE}
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.6.app/Contents/Developer}
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'
 xcodebuild -version
 for tool in aea compression_tool hdiutil diskutil dtc fdtget fdtput mformat mcopy ipsw git make ninja cmake zstd; do
     command -v "$tool" >/dev/null || { printf 'Missing build tool: %s\n' "$tool" >&2; exit 1; }
