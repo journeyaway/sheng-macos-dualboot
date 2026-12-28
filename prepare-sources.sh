@@ -55,6 +55,11 @@ if [[ $(git -C "$ufs" rev-parse HEAD) != d9cdb02ce0f9a601224612cbbc791dc71c10180
     printf 'Unexpected ShengUfs revision\n' >&2
     exit 1
 fi
+gop="$core/drivers/GopFramebuffer"
+if [[ $(git -C "$gop" rev-parse HEAD) != 526b52c107b3ed530683c0ae14dde0e400f4d24b ]]; then
+    printf 'Unexpected GopFramebuffer revision\n' >&2
+    exit 1
+fi
 
 patch_repos=()
 patches=()
@@ -62,6 +67,12 @@ patch_count=0
 queue_patch "$core" core.patch
 queue_patch "$device" device.patch
 queue_patch "$ufs" sheng-ufs.patch
+queue_patch "$gop" gopframebuffer.patch
 for ((index = 0; index < patch_count; index++)); do
     git -C "${patch_repos[index]}" apply "${patches[index]}"
 done
+
+if grep -q 'sheng_display_standby_mmio_ready' "$gop/NativeLegacyDisplay.cpp"; then
+    printf 'GopFramebuffer still references the removed standby MMIO hook\n' >&2
+    exit 1
+fi

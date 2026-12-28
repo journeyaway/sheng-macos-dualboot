@@ -1,0 +1,104 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -347,7 +347,6 @@
+ extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
+ static bool gPanelBlanked=false;
+ extern "C" void sheng_display_standby_notify(bool off) __attribute__((weak_import));
+-extern "C" bool sheng_display_standby_mmio_ready(void) __attribute__((weak_import));
+ extern "C" bool sheng_display_standby_wait_awake(void) __attribute__((weak_import));
+ // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
+ // swaps validated and not retired << 40 | GPU fences outstanding << 24 | the request's tag (24 bits)}. Events: 1 swap validated, 2 fence wait
+@@ -1469,8 +1468,7 @@
+         if(ops) {
+             bool physOff=false;
+             { StandbySpinGuard guard(gBlankIntentLock); physOff=gPhysicalStandbyOff || gStandbyEntryPending || gBlankIntentStandbyOff; }
+-            const bool startReady=!panelPowerOff && !standbyRequested && !systemSleepingNow() && !physOff &&
+-                                  (!&sheng_display_standby_mmio_ready || sheng_display_standby_mmio_ready());
++            const bool startReady=!panelPowerOff && !standbyRequested && !systemSleepingNow() && !physOff;
+             uint32_t w=0,h=0;getDisplayDimensions(&w,&h);
+             if(startReady && ops->start && ops->start(ops->context,w,h,vsyncHz?vsyncHz:native_legacy_refresh_hz())) {
+                 backendActive=true;
+@@ -1559,7 +1557,6 @@
+         bool physOff=false;
+         { StandbySpinGuard guard(gBlankIntentLock); physOff=gPhysicalStandbyOff || gStandbyEntryPending || gBlankIntentStandbyOff; }
+         if(systemSleepingNow() || physOff)displayAwakeConfirmed=false;
+-        else if(&sheng_display_standby_mmio_ready)displayAwakeConfirmed=displayMmioReady();
+         native_legacy_e1_stats[0]=gopSurfaceFence?1ull:0ull;
+         directOn=true;
+         __atomic_store_n(&gDirectDisplay,this,__ATOMIC_RELEASE);
+@@ -3221,8 +3218,7 @@
+         if(!&sheng_display_standby_notify)return;
+         const bool slept=systemSleepingNow();
+         sheng_display_standby_notify(false);
+-        const bool notifiedReady=!slept && !&sheng_display_standby_wait_awake &&
+-            (!&sheng_display_standby_mmio_ready || sheng_display_standby_mmio_ready());
++        const bool notifiedReady=!slept && !&sheng_display_standby_wait_awake;
+         StandbySpinGuard guard(gBlankIntentLock);
+         if(!ownsBlankIntentLocked() || gStandbyEntryPending || gBlankIntentStandbyOff)return;
+         if(notifiedReady && !systemSleepingNow())gPhysicalStandbyOff=false;
+@@ -3399,21 +3395,12 @@
+                 return false;
+             }
+         }
+-        if(&sheng_display_standby_mmio_ready) {
+-            displayAwakeConfirmed=sheng_display_standby_mmio_ready();
+-            return displayAwakeConfirmed;
+-        }
+         return !panelPowerOff && !standbyRequested && displayAwakeConfirmed;
+     }
+     enum class WakeStatus : uint8_t { Ready, Deferred, Failed };
+     WakeStatus waitDisplayAwake() {
+         if(!&sheng_display_standby_wait_awake) {
+             if(panelPowerOff || systemSleepingNow())return WakeStatus::Failed;
+-            if(&sheng_display_standby_mmio_ready && !&sheng_display_standby_notify) {
+-                const bool ready=displayMmioReady();
+-                if(ready)standbyRequested=false;
+-                return ready?WakeStatus::Ready:WakeStatus::Failed;
+-            }
+             if(&sheng_display_standby_notify) {
+                 ensurePmCalloutsAllocated();
+                 IOLock *lock=standbyNotifyLock();
+@@ -3442,8 +3429,8 @@
+                 bool wokeOk=false;
+                 if(authorized && !stillSleeping) {
+                     if(needWake)notifyWakeLocked();
+-                    wokeOk=displayMmioReady() || (!&sheng_display_standby_mmio_ready &&
+-                        isBlankIntentAuthorized() && !systemSleepingNow() &&
++                    wokeOk=displayMmioReady() ||
++                        (isBlankIntentAuthorized() && !systemSleepingNow() &&
+                         !__atomic_load_n(&notifyOnlyWakePending,__ATOMIC_ACQUIRE));
+                 }
+                 IOLockUnlock(lock);
+@@ -3460,8 +3447,7 @@
+         }
+         // Fast path: already confirmed awake, authorized, not sleeping, no standby flags,
+         // and non-blocking MMIO readiness (when linked) confirms hardware is awake.
+-        if(!panelPowerOff && !standbyRequested && displayAwakeConfirmed && !systemSleepingNow() &&
+-           (!&sheng_display_standby_mmio_ready || sheng_display_standby_mmio_ready())) {
++        if(!panelPowerOff && !standbyRequested && displayAwakeConfirmed && !systemSleepingNow()) {
+             bool readyNow=false;
+             {
+                 StandbySpinGuard guard(gBlankIntentLock);
+@@ -3567,8 +3553,7 @@
+                 gBlankIntentStandbyOff=false;
+                 gStandbyEntryPending=false;
+                 // Preserve gPhysicalStandbyOff across singleton turnover until an explicit wake succeeds (M2).
+-                displayAwakeConfirmed=!gPhysicalStandbyOff && !systemSleepingNow() &&
+-                    (!&sheng_display_standby_mmio_ready || sheng_display_standby_mmio_ready());
++                displayAwakeConfirmed=!gPhysicalStandbyOff && !systemSleepingNow();
+                 __atomic_store_n(&lifecycleState,kLifeStarting,__ATOMIC_RELEASE);
+             }
+         }
+@@ -4273,10 +4258,7 @@
+             if(isOwner && !blanked) {
+                 standbyRequested=false;
+                 notifyWakeLocked();
+-                if(&sheng_display_standby_mmio_ready &&
+-                   (!&sheng_display_standby_wait_awake || !__atomic_load_n(&notifyOnlyWakePending,__ATOMIC_ACQUIRE))) {
+-                    (void)displayMmioReady();
+-                } else if(!systemSleepingNow()) {
++                if(!systemSleepingNow()) {
+                     if(&sheng_display_standby_wait_awake) {
+                         if(allowSyncOffGate && outDeferSyncWake) {
+                             StandbySpinGuard lguard(lifecycleLock);

@@ -2,18 +2,20 @@
 
 这是小米平板 6S Pro 12.4（`sheng`，SM8550，16 GB RAM）的 macOS 27.3
 （`26C5035r`）双系统构建仓库。它基于 UniXNU-sheng **v1.0.1**，在构建时加入
-三个小补丁：
+四个补丁：
 
 | 补丁 | 作用 |
 | --- | --- |
 | `patches/core.patch` | 允许 `[userdata] target_partition = "unixnu"`；把 `unixnu` 分区名传给 ShengUfs；检查根镜像 + Data + 日志区是否放得下 |
 | `patches/device.patch` | 把 macOS 根镜像目标改为 `unixnu`，Data 卷设为 450 GiB，boot 镜像上限 192 MiB |
 | `patches/sheng-ufs.patch` | ShengUfs 按编译期宏查找 `unixnu` GPT 分区，而不是写死 `userdata` |
+| `patches/gopframebuffer.patch` | 去掉 GopFramebuffer 对已移除的 `sheng_display_standby_mmio_ready` 弱导入，改用无该符号时的回退路径；避免 arm64e 内核链接失败 |
 
 构建输入固定在：
 
 - UniXNU `e839161d2405ef2fcb4bea26ba72e6203aabc1bf`
 - UniXNU-sheng `9214e84fac52828652912210aa9cd185063a399b`（v1.0.1）
+- GopFramebuffer `526b52c107b3ed530683c0ae14dde0e400f4d24b`（UniXNU 的子模块）
 - uefi-sheng `f8cd5789f33614fabee0901fbb512b050efbaa58`
 - NativeMetal `6e484f522ef620d1fa93a58a32f3f27ea054b43e`
 - ShengUfs `d9cdb02ce0f9a601224612cbbc791dc71c101801`
