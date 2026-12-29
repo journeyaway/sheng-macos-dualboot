@@ -15,9 +15,9 @@ workspace=$(cd "$workspace" && pwd)
 
 # Pinned sources. UniXNU, UniXNU-sheng and uefi-sheng match the official
 # UniXNU-sheng v1.1.1 baseline. yyyr is the selector implementation.
-UNIXNU_SHA=8d507acef18c003e276199af3a72edecf27fa881
+UNIXNU_SHA=e839161d2405ef2fcb4bea26ba72e6203aabc1bf
 UEFI_SHENG_SHA=f8cd5789f33614fabee0901fbb512b050efbaa58
-UNIXNU_SHENG_SHA=989cd27e39b52b74dad43d1f2b20541111d936ca
+UNIXNU_SHENG_SHA=9214e84fac52828652912210aa9cd185063a399b
 YYYR_SHA=23e3f9002c18a5e6e0845900ff9e0131c49ba395
 
 checkout_pinned() {
