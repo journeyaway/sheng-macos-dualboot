@@ -49,6 +49,19 @@ if [[ -z ${CLANG_BIN:-} ]]; then
     export CLANG_BIN="$PWD/.cache/edk2-llvm/"
 fi
 
+# The official macOS lab workflow generates the signed root policies and the
+# installation Data seed before packaging. v1.1.1 stores the per-window block
+# tables in tree/build/verified-root-<window>/hashes.bin only when this step
+# runs; the kernel embeds the matching signed headers, so it must precede the
+# package build. Reusing the v1.0.1 flow here also keeps the 450 GiB seed.
+export UNIXNU_ROOT="$PWD"
+./unixnu defconfig sheng_macos_defconfig -D ../UniXNU-sheng --os macos-27
+./unixnu fetch --os macos-27
+python3 ../UniXNU-sheng/scripts/prepare-macos-install.py
+for window in OS SystemOS App; do
+    test -s "$target/tree/build/verified-root-$window/hashes.bin"
+done
+
 ../UniXNU-sheng/scripts/package.sh \
     --os macos-27 --page-size 16k --ram 16gb \
     --gpu-backend native --unixnu "$PWD" \
