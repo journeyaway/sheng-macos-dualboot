@@ -78,14 +78,14 @@ jobs:
           Decrypt with the matching age private key before use.
           EOF
 
-      - name: Save encrypted components to a draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="yyyr-uefi-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft \
-            --target "$GITHUB_SHA" \
-            --title "yyyr boot selector components (run ${GITHUB_RUN_NUMBER})" \
-            --notes "Public UEFI components for yyyr-p/sheng-mac-boot-selector. Device-specific boot payloads are deliberately not included." \
-            artifacts/README.txt artifacts/component-sha256.txt artifacts/*.age
+      - name: Upload encrypted components as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yyyr-uefi-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/selector.bin.age
+            artifacts/SILICIUM_UEFI_MACUI.fd.age
+            artifacts/component-sha256.txt
+            artifacts/README.txt
+          if-no-files-found: error
+          retention-days: 7
