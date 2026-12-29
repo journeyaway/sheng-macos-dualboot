@@ -79,6 +79,19 @@ export UNIXNU_DEVICE="$workspace/UniXNU-sheng"
 test -f "$workspace/uefi-sheng/Binaries/sheng/manifest.json"
 test -f "$workspace/uefi-sheng/Binaries/sheng/MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf"
 
+# EDK2's posix wrappers use Bash 4+ features (BASH_SOURCE[-1]); macOS's
+# /bin/bash is 3.2. Also build the BaseTools C host utilities explicitly,
+# since yyyr's builder invokes EDK2's build.py without the usual setup step.
+BASH_PREFIX=$(brew --prefix bash)
+BISON_PREFIX=$(brew --prefix bison)
+export PATH="$BASH_PREFIX/bin:$BISON_PREFIX/bin:$PATH"
+export EDK_TOOLS_PATH="$workspace/uefi-sheng/Mu_Basecore/BaseTools"
+export PYTHON_COMMAND=python3
+hash -r
+bash --version | head -n 1
+make -C "$EDK_TOOLS_PATH/Source/C" -j4
+test -x "$EDK_TOOLS_PATH/Source/C/bin/GenSec"
+
 LLVM_PREFIX=$(brew --prefix llvm)
 LLD_PREFIX=$(brew --prefix lld)
 export LLVM_BIN="$LLVM_PREFIX/bin"

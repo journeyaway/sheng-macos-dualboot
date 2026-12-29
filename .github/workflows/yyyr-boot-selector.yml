@@ -41,7 +41,7 @@ jobs:
       - name: Install public build tools
         run: |
           set -euo pipefail
-          brew install llvm lld dtc age
+          brew install llvm lld dtc age bash bison
           python3 -m pip install --upgrade pip
           python3 -m pip install pillow
 
