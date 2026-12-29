@@ -5,6 +5,15 @@ name: yyyr boot selector components
 # HyperOS boot image stay on the operator's computer and are never uploaded.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub-hosted macOS runner label'
+        required: true
+        default: 'macos-26'
+        type: choice
+        options:
+          - macos-26
+          - macos-15
 
 permissions:
   contents: write
@@ -15,7 +24,7 @@ concurrency:
 
 jobs:
   components:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 180
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1

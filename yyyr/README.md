@@ -17,7 +17,9 @@ job therefore stops before the final `boot.img` packing step.
 The workflow is `yyyr-boot-selector.yml`. From the repository owner's machine:
 
 ```bash
-gh workflow run yyyr-boot-selector.yml
+gh workflow run yyyr-boot-selector.yml -f runner=macos-26
+# If macos-26 is queued for a long time, try the fallback host:
+gh workflow run yyyr-boot-selector.yml -f runner=macos-15
 gh run list --workflow yyyr-boot-selector.yml --limit 5
 ```
 
