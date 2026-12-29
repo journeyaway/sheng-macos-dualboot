@@ -53,6 +53,12 @@ checkout_pinned "$workspace/uefi-sheng" \
 checkout_pinned "$workspace/yyyr" \
     https://github.com/yyyr-p/sheng-mac-boot-selector.git "$YYYR_SHA"
 
+# Local UEFI menu extension: read the tablet's physical Volume Up/Down and
+# Power keys so they navigate/confirm the yyyr menu without a USB keyboard.
+test -f "$bundle/uefi-hwkeys.patch"
+git -C "$workspace/yyyr" apply --check "$bundle/uefi-hwkeys.patch"
+git -C "$workspace/yyyr" apply "$bundle/uefi-hwkeys.patch"
+
 # UniXNUPkg needs only the DarwinBoot submodule. uefi-sheng needs its EDK2
 # and firmware submodules for the AArch64 UEFI build.
 git -C "$workspace/UniXNU" submodule update --init --depth 1 drivers/DarwinBoot

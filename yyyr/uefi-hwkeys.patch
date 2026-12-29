@@ -1,0 +1,212 @@
+diff --git a/uefi/src/ShengSpmi.h b/uefi/src/ShengSpmi.h
+--- a/uefi/src/ShengSpmi.h
++++ b/uefi/src/ShengSpmi.h
+@@ -288,6 +288,45 @@
+ 
+ STATIC
+ inline
++UINT32
++ShengSpmiHardwareKeyMask (
++  VOID
++  )
++{
++  INT32   PonApid;
++  INT32   GpioApid;
++  UINT32  Owner;
++  UINT8   Val;
++  UINT32  Mask;
++
++  Mask     = 0U;
++  PonApid  = -1;
++  GpioApid = -1;
++
++  if (ShengSpmiFindPpid (0x013U, &PonApid, &Owner)) {
++    Val = 0U;
++    if (ShengSpmiRead8 (PonApid, 0x10U, &Val)) {
++      if ((Val & 0x40U) != 0U) {
++        Mask |= 0x02U;
++      }
++      if ((Val & 0x80U) != 0U) {
++        Mask |= 0x04U;
++      }
++    }
++  }
++
++  if (ShengSpmiFindPpid (0x18DU, &GpioApid, &Owner)) {
++    Val = 1U;
++    if (ShengSpmiRead8 (GpioApid, 0x10U, &Val) && ((Val & 0x01U) == 0U)) {
++      Mask |= 0x01U;
++    }
++  }
++
++  return Mask;
++}
++
++STATIC
++inline
+ BOOLEAN
+ ShengSpmiIsPowerKeyHeld (
+   VOID
+diff --git a/uefi/src/UiMac.c b/uefi/src/UiMac.c
+--- a/uefi/src/UiMac.c
++++ b/uefi/src/UiMac.c
+@@ -1031,6 +1031,76 @@
+   DrainConIn ();
+ }
+ 
++#define HWKEY_UP     0x01U
++#define HWKEY_DOWN   0x02U
++#define HWKEY_POWER  0x04U
++
++STATIC UINT8  mHwKeyStable   = 0U;
++STATIC UINT8  mHwKeyLastRaw  = 0U;
++STATIC UINT8  mHwKeyStreak   = 0U;
++
++STATIC
++VOID
++HwKeyReset (
++  VOID
++  )
++{
++  mHwKeyStable  = (UINT8)ShengSpmiHardwareKeyMask ();
++  mHwKeyLastRaw = mHwKeyStable;
++  mHwKeyStreak  = 0U;
++}
++
++STATIC
++BOOLEAN
++HwKeyPoll (
++  OUT EFI_INPUT_KEY  *Key
++  )
++{
++  UINT8  Raw;
++  UINT8  Pressed;
++
++  Raw = (UINT8)ShengSpmiHardwareKeyMask ();
++  if (Raw == mHwKeyLastRaw) {
++    if (mHwKeyStreak < 3U) {
++      mHwKeyStreak++;
++    }
++  } else {
++    mHwKeyLastRaw = Raw;
++    mHwKeyStreak  = 1U;
++  }
++
++  if (mHwKeyStreak < 3U) {
++    return FALSE;
++  }
++
++  if (Raw == mHwKeyStable) {
++    return FALSE;
++  }
++
++  Pressed      = (UINT8)(Raw & (UINT8)(~mHwKeyStable));
++  mHwKeyStable = Raw;
++  if (Pressed == 0U) {
++    return FALSE;
++  }
++
++  Key->ScanCode    = 0U;
++  Key->UnicodeChar = 0U;
++  if ((Pressed & HWKEY_POWER) != 0U) {
++    Key->UnicodeChar = CHAR_CARRIAGE_RETURN;
++    return TRUE;
++  }
++  if ((Pressed & HWKEY_UP) != 0U) {
++    Key->ScanCode = SCAN_UP;
++    return TRUE;
++  }
++  if ((Pressed & HWKEY_DOWN) != 0U) {
++    Key->ScanCode = SCAN_DOWN;
++    return TRUE;
++  }
++
++  return FALSE;
++}
++
+ STATIC
+ EFI_STATUS
+ BootMacEntry (
+@@ -1094,7 +1164,7 @@
+ {
+   UINTN          Focus;
+   UINTN          PrevFocus;
+-  UINTN          EventIdx;
++  BOOLEAN        GotKey;
+   EFI_INPUT_KEY  Key;
+   EFI_STATUS     Status;
+   UINT8          FlagByte;
+@@ -1106,19 +1176,20 @@
+   ClearScreenBlack (Gop);
+   DrawOptionsSheet (Gop, Focus, *DefaultMacOS, ModalNotice);
+   DrainInitialKeys ();
++  HwKeyReset ();
+ 
+   for ( ; ;) {
+-    if (gST->ConIn == NULL) {
+-      gBS->Stall (100000);
+-      continue;
+-    }
+-
+-    Status = gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &EventIdx);
+-    if (EFI_ERROR (Status)) {
+-      continue;
+-    }
+-
+-    if (EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
++    GotKey = FALSE;
++    if (gST->ConIn != NULL) {
++      if (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
++        GotKey = TRUE;
++      }
++    }
++    if (!GotKey) {
++      GotKey = HwKeyPoll (&Key);
++    }
++    if (!GotKey) {
++      gBS->Stall (10000);
+       continue;
+     }
+ 
+@@ -1215,8 +1286,8 @@
+   UINTN          PrevFocus;
+   UINTN          Idx;
+   BOOLEAN        AlwaysUseMode;
++  BOOLEAN        GotKey;
+   EFI_INPUT_KEY  Key;
+-  UINTN          EventIdx;
+   CHAR16         NoticeBuf[128];
+   EFI_STATUS     Status;
+ 
+@@ -1249,19 +1320,20 @@
+   }
+ 
+   DrainInitialKeys ();
++  HwKeyReset ();
+ 
+   for ( ; ;) {
+-    if (gST->ConIn == NULL) {
+-      gBS->Stall (100000);
+-      continue;
+-    }
+-
+-    Status = gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &EventIdx);
+-    if (EFI_ERROR (Status)) {
+-      continue;
+-    }
+-
+-    if (EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
++    GotKey = FALSE;
++    if (gST->ConIn != NULL) {
++      if (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
++        GotKey = TRUE;
++      }
++    }
++    if (!GotKey) {
++      GotKey = HwKeyPoll (&Key);
++    }
++    if (!GotKey) {
++      gBS->Stall (10000);
+       continue;
+     }
+ 
