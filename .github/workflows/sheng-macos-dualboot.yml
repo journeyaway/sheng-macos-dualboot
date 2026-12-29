@@ -2,7 +2,7 @@ name: sheng macOS dual boot
 
 # Builds macOS 27.3 (26C5035r) for the 16 GB Xiaomi Pad 6S Pro (sheng) with
 # a dedicated `unixnu` root partition of 512 GB (decimal).
-# The build is based on UniXNU-sheng v1.0.1 and the three dual-boot patches.
+# The build is based on UniXNU-sheng v1.1.1 and the three unixnu-target patches.
 on:
   workflow_dispatch:
 
@@ -89,6 +89,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          UNIXNU_DATA_GIB: '450'
         run: |
           df -h "$RUNNER_TEMP"
           if ! bash build-macos.sh "$BUILD_WORKSPACE" >"$RUNNER_TEMP/sheng-build.log" 2>&1; then

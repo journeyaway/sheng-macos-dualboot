@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check out the exact UniXNU v1.0.1 sources and apply the dual-boot patches.
+# Check out the exact UniXNU-sheng v1.1.1 sources and apply the dual-boot patches.
 set -euo pipefail
 
 bundle=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -40,11 +40,11 @@ queue_patch() {
     fi
 }
 
-# UniXNU-sheng v1.0.1, with its pinned companions.
-checkout "$core" UniXNU e839161d2405ef2fcb4bea26ba72e6203aabc1bf
-checkout "$device" UniXNU-sheng 9214e84fac52828652912210aa9cd185063a399b
+# UniXNU-sheng v1.1.1, with its pinned companions.
+checkout "$core" UniXNU 8d507acef18c003e276199af3a72edecf27fa881
+checkout "$device" UniXNU-sheng 989cd27e39b52b74dad43d1f2b20541111d936ca
 checkout "$uefi" uefi-sheng f8cd5789f33614fabee0901fbb512b050efbaa58
-checkout "$native" NativeMetal 6e484f522ef620d1fa93a58a32f3f27ea054b43e
+checkout "$native" NativeMetal 46e522aa14d1ee44737b507b442fb0204e431352
 
 git -C "$core" submodule update --init --recursive --depth 1
 if [[ ! -e "$device/drivers/ShengUfs/.git" ]]; then
@@ -56,7 +56,7 @@ if [[ $(git -C "$ufs" rev-parse HEAD) != d9cdb02ce0f9a601224612cbbc791dc71c10180
     exit 1
 fi
 gop="$core/drivers/GopFramebuffer"
-if [[ $(git -C "$gop" rev-parse HEAD) != 526b52c107b3ed530683c0ae14dde0e400f4d24b ]]; then
+if [[ $(git -C "$gop" rev-parse HEAD) != 9c23b508716d5aef18e2cbc319fcb7c8c1e00444 ]]; then
     printf 'Unexpected GopFramebuffer revision\n' >&2
     exit 1
 fi
@@ -67,12 +67,6 @@ patch_count=0
 queue_patch "$core" core.patch
 queue_patch "$device" device.patch
 queue_patch "$ufs" sheng-ufs.patch
-queue_patch "$gop" gopframebuffer.patch
 for ((index = 0; index < patch_count; index++)); do
     git -C "${patch_repos[index]}" apply "${patches[index]}"
 done
-
-if grep -q 'sheng_display_standby_mmio_ready' "$gop/NativeLegacyDisplay.cpp"; then
-    printf 'GopFramebuffer still references the removed standby MMIO hook\n' >&2
-    exit 1
-fi

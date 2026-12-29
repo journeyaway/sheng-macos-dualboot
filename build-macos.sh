@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build macOS 27.3 (26C5035r) for Xiaomi Pad 6S Pro (sheng), 16 GB RAM,
-# 16 KiB CPU pages, and a dedicated `unixnu` root partition.
+# 16 KiB CPU pages, and a dedicated `unixnu` root partition, from UniXNU-sheng v1.1.1.
 set -euo pipefail
 
 if [[ $(uname -s) != Darwin ]]; then
@@ -30,6 +30,7 @@ bash "$bundle/prepare-sources.sh" "$workspace"
 cd "$workspace/UniXNU"
 export NATIVE_METAL_DIR="$workspace/NativeMetal"
 export UNIXNU_NATIVEMETAL_DIR="$workspace/NativeMetal"
+export UNIXNU_DATA_GIB="${UNIXNU_DATA_GIB:-450}"
 target=out/sheng/macos-27.3-26C5035r/sheng_macos
 if [[ ! -f $target/runtime/data.dbr && -z ${UNIXNU_LAB_PASSWORD:-} ]]; then
     read -rsp 'Initial macOS administrator password: ' UNIXNU_LAB_PASSWORD
@@ -48,11 +49,10 @@ if [[ -z ${CLANG_BIN:-} ]]; then
     export CLANG_BIN="$PWD/.cache/edk2-llvm/"
 fi
 
-./unixnu defconfig sheng_macos_defconfig -D ../UniXNU-sheng --os macos-27
-./unixnu fetch --os macos-27
-python3 "$bundle/pin-wifi-freebsd.py" ../UniXNU-sheng/drivers/Ath12kWifi
-python3 ../UniXNU-sheng/scripts/prepare-macos-install.py
-../UniXNU-sheng/scripts/package.sh --os macos-27 --page-size 16k --ram 16gb --uefi ../uefi-sheng
+../UniXNU-sheng/scripts/package.sh \
+    --os macos-27 --page-size 16k --ram 16gb \
+    --gpu-backend native --unixnu "$PWD" \
+    --uefi "$workspace/uefi-sheng" --init-data
 python3 - "$target" <<'PY'
 import json
 import sys
