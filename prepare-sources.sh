@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check out the exact UniXNU-sheng v1.1.1 sources and apply the dual-boot patches.
+# Check out the exact UniXNU-sheng v1.1.2 sources and apply the dual-boot patches.
 set -euo pipefail
 
 bundle=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -40,11 +40,11 @@ queue_patch() {
     fi
 }
 
-# UniXNU-sheng v1.1.1, with its pinned companions.
-checkout "$core" UniXNU 8d507acef18c003e276199af3a72edecf27fa881
-checkout "$device" UniXNU-sheng 989cd27e39b52b74dad43d1f2b20541111d936ca
+# UniXNU-sheng v1.1.2, with its pinned companions.
+checkout "$core" UniXNU 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
+checkout "$device" UniXNU-sheng d08f67e108e3a123ad42b42c308fbc417da20951
 checkout "$uefi" uefi-sheng f8cd5789f33614fabee0901fbb512b050efbaa58
-checkout "$native" NativeMetal 46e522aa14d1ee44737b507b442fb0204e431352
+checkout "$native" NativeMetal 2ff51c48d99817a3ae586108388e8a3af4cd219b
 
 git -C "$core" submodule update --init --recursive --depth 1
 if [[ ! -e "$device/drivers/ShengUfs/.git" ]]; then

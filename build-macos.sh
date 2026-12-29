@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build macOS 27.3 (26C5035r) for Xiaomi Pad 6S Pro (sheng), 16 GB RAM,
-# 16 KiB CPU pages, and a dedicated `unixnu` root partition, from UniXNU-sheng v1.1.1.
+# 16 KiB CPU pages, and a dedicated `unixnu` root partition, from UniXNU-sheng v1.1.2.
 set -euo pipefail
 
 if [[ $(uname -s) != Darwin ]]; then
@@ -50,7 +50,7 @@ if [[ -z ${CLANG_BIN:-} ]]; then
 fi
 
 # The official macOS lab workflow generates the signed root policies and the
-# installation Data seed before packaging. v1.1.1 stores the per-window block
+# installation Data seed before packaging. v1.1.2 stores the per-window block
 # tables in tree/build/verified-root-<window>/hashes.bin only when this step
 # runs; the kernel embeds the matching signed headers, so it must precede the
 # package build. Reusing the v1.0.1 flow here also keeps the 450 GiB seed.
