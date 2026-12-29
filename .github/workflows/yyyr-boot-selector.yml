@@ -1,0 +1,80 @@
+name: yyyr boot selector components
+
+# Builds only the public, device-independent components of
+# yyyr-p/sheng-mac-boot-selector. The device-specific boot payload and stock
+# HyperOS boot image stay on the operator's computer and are never uploaded.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yyyr-boot-selector
+  cancel-in-progress: false
+
+jobs:
+  components:
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      COMPONENT_RECIPIENT: age1yrcneyq0rptam48zezyx9km0hrspvacrrmp5t07zx5ljadcvlakqxvlttk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install public build tools
+        run: |
+          set -euo pipefail
+          brew install llvm lld dtc age
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pillow
+
+      - name: Build public selector and UEFI firmware
+        env:
+          BUILD_WORKSPACE: ${{ runner.temp }}/yyyr-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          bash yyyr/build_public.sh "$BUILD_WORKSPACE"
+
+      - name: Encrypt the public components
+        env:
+          BUILD_WORKSPACE: ${{ runner.temp }}/yyyr-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          selector="$BUILD_WORKSPACE/yyyr/build/selector/selector.bin"
+          firmware="$BUILD_WORKSPACE/yyyr/build/SILICIUM_UEFI_MACUI.fd"
+          test -s "$selector"
+          test -s "$firmware"
+          mkdir -p artifacts
+          age -r "$COMPONENT_RECIPIENT" -o artifacts/selector.bin.age "$selector"
+          age -r "$COMPONENT_RECIPIENT" -o artifacts/SILICIUM_UEFI_MACUI.fd.age "$firmware"
+          shasum -a 256 "$selector" "$firmware" > artifacts/component-sha256.txt
+          cat > artifacts/README.txt <<'EOF'
+          Public-only components for yyyr-p/sheng-mac-boot-selector.
+
+          selector.bin and SILICIUM_UEFI_MACUI.fd were built from the pinned
+          public sources listed in yyyr/build_public.sh. The device-specific
+          boot payload and stock HyperOS boot image are NOT part of this
+          archive and are combined locally by the operator.
+
+          Decrypt with the matching age private key before use.
+          EOF
+
+      - name: Save encrypted components to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="yyyr-uefi-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft \
+            --target "$GITHUB_SHA" \
+            --title "yyyr boot selector components (run ${GITHUB_RUN_NUMBER})" \
+            --notes "Public UEFI components for yyyr-p/sheng-mac-boot-selector. Device-specific boot payloads are deliberately not included." \
+            artifacts/README.txt artifacts/component-sha256.txt artifacts/*.age
