@@ -17,6 +17,7 @@ workspace=$(cd "$workspace" && pwd)
 # currently installed macOS boot image. yyyr is the selector implementation.
 UNIXNU_SHA=e839161d2405ef2fcb4bea26ba72e6203aabc1bf
 UEFI_SHENG_SHA=f8cd5789f33614fabee0901fbb512b050efbaa58
+UNIXNU_SHENG_SHA=9214e84fac52828652912210aa9cd185063a399b
 YYYR_SHA=23e3f9002c18a5e6e0845900ff9e0131c49ba395
 
 checkout_pinned() {
@@ -45,6 +46,8 @@ checkout_pinned() {
 
 checkout_pinned "$workspace/UniXNU" \
     https://github.com/UniXNU/UniXNU.git "$UNIXNU_SHA"
+checkout_pinned "$workspace/UniXNU-sheng" \
+    https://github.com/UniXNU/UniXNU-sheng.git "$UNIXNU_SHENG_SHA"
 checkout_pinned "$workspace/uefi-sheng" \
     https://github.com/UniXNU/uefi-sheng.git "$UEFI_SHENG_SHA"
 checkout_pinned "$workspace/yyyr" \
@@ -57,8 +60,24 @@ git -C "$workspace/uefi-sheng" submodule update --init --recursive --depth 1
 
 test -f "$workspace/UniXNU/package/UniXNUPkg/Library/UniXNULib/Boot.c"
 test -f "$workspace/UniXNU/drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c"
+test -f "$workspace/UniXNU-sheng/board.toml"
+test -f "$workspace/UniXNU-sheng/scripts/import-sheng-uefi.py"
 test -f "$workspace/uefi-sheng/Platforms/Xiaomi/shengPkg/sheng.dsc"
 test -f "$workspace/uefi-sheng/Mu_Basecore/BaseTools/Source/Python/build/build.py"
+
+# The sheng vendor DXE modules are extracted from the pinned official fastboot
+# package by the device repository's firmware preflight. They are generated in
+# the runner's temporary workspace and are never committed to this repository.
+export UNIXNU_UEFI="$workspace/uefi-sheng"
+export UNIXNU_DEVICE="$workspace/UniXNU-sheng"
+(
+    cd "$workspace/UniXNU-sheng"
+    python3 scripts/download-sheng-firmware.py
+    python3 scripts/extract-sheng-firmware.py --delete-archive
+    python3 scripts/import-sheng-uefi.py
+)
+test -f "$workspace/uefi-sheng/Binaries/sheng/manifest.json"
+test -f "$workspace/uefi-sheng/Binaries/sheng/MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf"
 
 LLVM_PREFIX=$(brew --prefix llvm)
 LLD_PREFIX=$(brew --prefix lld)
