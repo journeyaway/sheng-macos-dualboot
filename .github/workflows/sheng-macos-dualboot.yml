@@ -5,6 +5,17 @@ name: sheng macOS dual boot
 # The build is based on UniXNU-sheng v1.1.2 and the three unixnu-target patches.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub-hosted macOS runner label'
+        required: true
+        default: 'macos-26'
+        type: choice
+        options:
+          - macos-26
+          - macos-26-intel
+          - macos-15
+          - macos-15-intel
 
 permissions:
   contents: write
@@ -15,7 +26,7 @@ concurrency:
 
 jobs:
   images:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
