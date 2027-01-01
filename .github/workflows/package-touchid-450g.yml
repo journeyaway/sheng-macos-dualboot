@@ -1,0 +1,613 @@
+name: package-touchid-450g
+
+# scripts/package.sh of this repository on a macOS runner, with UniXNU, NativeMetal
+# and uefi-sheng checkouts beside it. Companion commits are pinned in
+# configs/companion-pins.toml so every release tag and main build reproduces its
+# exact source revisions zero-config on forks: uses public default platform seed
+# 00000001 (fresh Data init uses aks-data-identity=2; normal boots default to
+# aks-data-identity=1) and default account unixnu/password when secrets are unset.
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "OS profile of the images"
+        type: choice
+        options: ["macos", "27", "26", "17"]
+        default: "macos"
+      page_size:
+        description: "CPU page size (16k/4k hybrid default for macos/27; 4k optional or required for 26/17)"
+        type: choice
+        options: ["16k", "4k"]
+        default: "16k"
+      ram:
+        description: "UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)"
+        type: choice
+        options: ["all", "8gb", "12gb", "16gb"]
+        default: "all"
+      unixnu_ref:
+        description: "UniXNU core ref (empty: pinned configs/companion-pins.toml commit on tags/main, or matching branch on feature branches)"
+        type: string
+        default: ""
+      nativemetal_ref:
+        description: "NativeMetal ref (empty: pinned configs/companion-pins.toml commit on tags/main, or matching branch on feature branches)"
+        type: string
+        default: ""
+      init_data:
+        description: "Create a NEW installation seed if no saved seed exists (macos / iPadOS 27)"
+        type: boolean
+        default: true
+      data_size_gib:
+        description: "Optional Data partition size in GiB (empty: board.toml default)"
+        type: string
+        default: ""
+      unique_chip_id:
+        description: "Optional 8-hex-digit platform seed (empty: secret UNIXNU_UNIQUE_CHIP_ID, else default 00000001)"
+        type: string
+        default: ""
+      data_seed_url:
+        description: "Optional original data.dbr URL for an existing installation; otherwise use the saved cache"
+        type: string
+        default: ""
+      data_seed_sha256:
+        description: "Required SHA-256 when data_seed_url is supplied"
+        type: string
+        default: ""
+      runner:
+        description: "GitHub Actions macOS runner (macos-26-intel avoids the ARM64 capacity queue)"
+        type: choice
+        options: ["macos-26-intel", "macos-26"]
+        default: "macos-26-intel"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}-${{ inputs.os }}-${{ inputs.page_size }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - name: resolve refs and build paths
+        id: refs
+        env:
+          INPUT_UNIXNU_REF: ${{ inputs.unixnu_ref }}
+          INPUT_NATIVEMETAL_REF: ${{ inputs.nativemetal_ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          OS_INPUT: ${{ inputs.os }}
+          PAGE_INPUT: ${{ inputs.page_size }}
+        run: |
+          eval "$(python3 - device/configs/companion-pins.toml <<'PY'
+          import re, shlex, sys
+          from pathlib import Path
+
+          text = Path(sys.argv[1]).read_text(encoding='utf-8')
+          pins = {}
+          try:
+              import tomllib
+              data = tomllib.loads(text)
+              for key in ('unixnu', 'nativemetal', 'uefi'):
+                  pins[key] = data['companion'][key]['commit']
+          except ModuleNotFoundError:
+              sec = None
+              for raw in text.splitlines():
+                  line = raw.split('#', 1)[0].strip()
+                  if not line:
+                      continue
+                  m = re.match(r'^\[companion\.([a-z0-9_]+)\]$', line)
+                  if m:
+                      sec = m.group(1)
+                      continue
+                  m = re.match(r'^commit\s*=\s*"([0-9a-fA-F]{40})"$', line)
+                  if sec and m:
+                      pins[sec] = m.group(1)
+          for key in ('unixnu', 'nativemetal', 'uefi'):
+              sha = pins.get(key, '')
+              if not re.fullmatch(r'[0-9a-f]{40}', sha):
+                  raise SystemExit(f'Invalid or missing 40-hex commit for companion.{key}: {sha!r}')
+              print(f'PIN_{key.upper()}={shlex.quote(sha)}')
+          PY
+          )"
+          resolve_ref() {
+            local repo="$1"
+            local override="$2"
+            local pinned="$3"
+            if [ -n "$override" ]; then
+              echo "$override"
+              return
+            fi
+            if [ "$REF_TYPE" = "branch" ] && [ -n "$REF_NAME" ] && [ "$REF_NAME" != "main" ] && \
+               git ls-remote --exit-code --heads "https://github.com/$repo.git" "$REF_NAME" >/dev/null 2>&1; then
+              echo "$REF_NAME"
+            else
+              echo "$pinned"
+            fi
+          }
+          UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF" "$PIN_UNIXNU")
+          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "$INPUT_NATIVEMETAL_REF" "$PIN_NATIVEMETAL")
+          UEFI_REF="$PIN_UEFI"
+          echo "Resolved companion refs (ref=${REF_TYPE}:${REF_NAME}):"
+          echo "  UniXNU:      $UNIXNU_REF"
+          echo "  NativeMetal: $NATIVEMETAL_REF"
+          echo "  uefi-sheng:  $UEFI_REF"
+          EFFECTIVE_PAGE="$PAGE_INPUT"
+          case "$OS_INPUT" in
+            macos)
+              OS_DIR="macos-27.3-26C5035r"
+              CFG_DIR=$([ "$EFFECTIVE_PAGE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
+              USES_SEED="true"
+              ;;
+            27)
+              OS_DIR="ipados-27.0.1-24A446"
+              CFG_DIR=$([ "$EFFECTIVE_PAGE" = "4k" ] && echo "sheng_ipados27_4k" || echo "sheng_ipados27")
+              USES_SEED="true"
+              ;;
+            26)
+              OS_DIR="ipados-26.2-23F84"
+              CFG_DIR="sheng_ipados26"
+              EFFECTIVE_PAGE="4k"
+              USES_SEED="false"
+              ;;
+            17)
+              OS_DIR="ipados-17.0-21A5248v"
+              CFG_DIR="sheng"
+              EFFECTIVE_PAGE="4k"
+              USES_SEED="false"
+              ;;
+          esac
+          {
+            echo "unixnu_ref=$UNIXNU_REF"
+            echo "nativemetal_ref=$NATIVEMETAL_REF"
+            echo "uefi_ref=$UEFI_REF"
+            echo "os_dir=$OS_DIR"
+            echo "cfg_dir=$CFG_DIR"
+            echo "effective_page=$EFFECTIVE_PAGE"
+            echo "uses_seed=$USES_SEED"
+            echo "work_dir=UniXNU/out/sheng/$OS_DIR/$CFG_DIR"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.refs.outputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: ${{ steps.refs.outputs.nativemetal_ref }}
+          path: NativeMetal
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: ${{ steps.refs.outputs.uefi_ref }}
+          path: uefi-sheng
+          submodules: false
+
+      - name: patch ShengUfs to target unixnu partition
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("device/drivers/ShengUfs/RootLayout.h")
+          text = p.read_text()
+          old = 'static const char wanted[] = "userdata";'
+          new = 'static const char wanted[] = "unixnu";'
+          assert old in text, f"Expected target string not found in {p}"
+          p.write_text(text.replace(old, new, 1))
+          print("Patched RootLayout.h -> unixnu")
+          PY
+
+      - name: patch QcomCamera with PR #1 10-bit BT.709 ISP overhaul
+        run: |
+          if git -C device/drivers/QcomCamera apply --check ../../patches/qcom-camera-bt709-isp.patch; then
+            git -C device/drivers/QcomCamera apply ../../patches/qcom-camera-bt709-isp.patch
+            echo "Applied qcom-camera-bt709-isp.patch cleanly"
+          elif git -C device/drivers/QcomCamera apply --reverse --check ../../patches/qcom-camera-bt709-isp.patch; then
+            echo "qcom-camera-bt709-isp.patch already applied; skipping"
+          else
+            echo "Warning: qcom-camera-bt709-isp.patch does not apply cleanly to current QcomCamera; skipping" >&2
+          fi
+
+      - name: patch UniXNU runtime for focus_pen
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          bbr = Path("UniXNU/scripts/build-boot-runtime.py")
+          text = bbr.read_text()
+          if "request.get('focus_pen')" not in text:
+              anchor = "        if request.get('fingerprint'):\n            addon = build_fingerprint_runtime(request, addon, work, out)\n"
+              pen_block = (
+                  anchor
+                  + "        if request.get('focus_pen'):\n"
+                  + "            if request.get('target') != 'macos27' or addon is None:\n"
+                  + "                raise ValueError('Focus Pen needs a macOS runtime addon')\n"
+                  + "            pen = work / 'focus-pen'\n"
+                  + "            run(sys.executable, Path(request['device']) / 'scripts/build-focus-pen.py', '--out', pen)\n"
+                  + "            (out / 'focus-pen-service.json').write_bytes((pen / 'manifest.json').read_bytes())\n"
+                  + "            candidate = work / 'focus-pen-addon.bin'\n"
+                  + "            script('addon-add-dir.py', addon, candidate, 'bin', pen / 'bin',\n"
+                  + "                   'Applications', pen / 'Applications', 'Library/LaunchDaemons', pen / 'Library/LaunchDaemons',\n"
+                  + "                   'Library/LaunchAgents', pen / 'Library/LaunchAgents')\n"
+                  + "            addon = out / 'focus-pen-addon.bin'\n"
+                  + "            candidate.replace(addon)\n"
+              )
+              assert anchor in text, f"Expected fingerprint anchor not found in {bbr}"
+              text = text.replace(anchor, pen_block, 1)
+              trust_old = "or request.get('fingerprint')):"
+              trust_new = "or request.get('fingerprint') or request.get('focus_pen')):"
+              assert trust_old in text, f"Expected trust-cache anchor not found in {bbr}"
+              text = text.replace(trust_old, trust_new, 1)
+              cam_old = "        if body[:4] in (b'\\xcf\\xfa\\xed\\xfe', b'\\xca\\xfe\\xba\\xbe'):\n"
+              cam_new = (
+                  cam_old
+                  + "            if name == 'Applications/Camera.app/Contents/MacOS/Camera':\n"
+                  + "                continue  # Keep Camera.app non-platform so macOS tccd allows interactive privacy prompts\n"
+              )
+              assert cam_old in text, f"Expected addon_hashes Mach-O anchor not found in {bbr}"
+              text = text.replace(cam_old, cam_new, 1)
+              bbr.write_text(text)
+              print("Patched build-boot-runtime.py -> focus_pen (Camera.app non-platform for TCC)")
+
+          rt = Path("UniXNU/scripts/unixnu/runtime.py")
+          rtext = rt.read_text()
+          if "spec.get('focus_pen')" not in rtext:
+              rt_old = "spec.get('firmware_tools') or spec.get('fingerprint') or want_apple_auth):"
+              rt_new = "spec.get('firmware_tools') or spec.get('fingerprint') or spec.get('focus_pen') or want_apple_auth):"
+              assert rt_old in rtext, f"Expected runtime.py anchor not found in {rt}"
+              rt.write_text(rtext.replace(rt_old, rt_new, 1))
+              print("Patched runtime.py -> focus_pen")
+          PY
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: precheck TouchKeyboard and fingerprint addon
+        if: inputs.os == 'macos'
+        run: |
+          TMP_CHK="$(mktemp -d)"
+          cp device/scripts/keyboard/TouchKeyboard.swift "$TMP_CHK/main.swift"
+          if ! xcrun --sdk macosx swiftc -swift-version 5 -O -target arm64-apple-macos13.0 \
+            -framework AppKit -framework ApplicationServices -framework IOKit -framework QuartzCore \
+            "$TMP_CHK/main.swift" -o "$TMP_CHK/TouchKeyboard" 2>"$TMP_CHK/err.log"; then
+            MSG=$(python3 -c 'import pathlib; s=pathlib.Path("'"$TMP_CHK"'/err.log").read_text(errors="replace")[:3500]; print(s.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))')
+            echo "::error title=TouchKeyboard.swift compile failure::${MSG}"
+            cat "$TMP_CHK/err.log" >&2
+            rm -rf "$TMP_CHK"
+            exit 1
+          fi
+          echo "TouchKeyboard.swift compiled cleanly for arm64-apple-macos13.0"
+          cp device/scripts/camera/CameraApp.swift "$TMP_CHK/cam_main.swift"
+          if ! xcrun --sdk macosx swiftc -swift-version 5 -O -target arm64-apple-macos13.0 \
+            -framework AppKit -framework AVFoundation -framework CoreMedia -framework QuartzCore \
+            "$TMP_CHK/cam_main.swift" -o "$TMP_CHK/Camera" 2>"$TMP_CHK/cam_err.log"; then
+            MSG=$(python3 -c 'import pathlib; s=pathlib.Path("'"$TMP_CHK"'/cam_err.log").read_text(errors="replace")[:3500]; print(s.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))')
+            echo "::error title=CameraApp.swift compile failure::${MSG}"
+            cat "$TMP_CHK/cam_err.log" >&2
+            rm -rf "$TMP_CHK"
+            exit 1
+          fi
+          echo "CameraApp.swift compiled cleanly for arm64-apple-macos13.0"
+          for icon_script in device/scripts/keyboard/draw-icon.swift device/scripts/camera/draw-icon.swift; do
+            if ! xcrun swift "$icon_script" "$TMP_CHK/$(basename "$(dirname "$icon_script")").png" 2>"$TMP_CHK/icon_err.log"; then
+              MSG=$(python3 -c 'import pathlib; s=pathlib.Path("'"$TMP_CHK"'/icon_err.log").read_text(errors="replace")[:3500]; print(s.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))')
+              echo "::error title=${icon_script} failure::${MSG}"
+              cat "$TMP_CHK/icon_err.log" >&2
+              rm -rf "$TMP_CHK"
+              exit 1
+            fi
+          done
+          echo "Keyboard and Camera vector app icons rendered cleanly"
+          if ! UNIXNU_PAGE_SIZE=16384 python3 device/scripts/build-fingerprint-app.py "$TMP_CHK/fp-out" >"$TMP_CHK/fp.log" 2>&1; then
+            MSG=$(python3 -c 'import pathlib; s=pathlib.Path("'"$TMP_CHK"'/fp.log").read_text(errors="replace")[-3500:]; print(s.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))')
+            echo "::error title=build-fingerprint-app.py failure::${MSG}"
+            cat "$TMP_CHK/fp.log" >&2
+            rm -rf "$TMP_CHK"
+            exit 1
+          fi
+          file "$TMP_CHK/fp-out/sheng-biometricd"
+          rm -rf "$TMP_CHK"
+          echo "NativeTouchID Mesa daemon (sheng-biometricd) compiled and signed cleanly"
+
+      - name: tools
+        run: |
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          if [ "$(uname -m)" = "x86_64" ]; then
+            # Homebrew dropped Intel x86_64 bottles in Sep 2026; avoid multi-hour source builds.
+            # macos-26-intel preinstalls cmake, ninja, pkgconf, rustup, zstd, openssl@3, and llvm@20.
+            TOOLS_PREFIX="$(pwd)/intel-tools"
+            mkdir -p "$TOOLS_PREFIX/bin" "$TOOLS_PREFIX/src" "$TOOLS_PREFIX/llvm" "$TOOLS_PREFIX/glslang"
+
+            echo "==> Using preinstalled llvm@20 for Mach-O tools and fetching prebuilt LLVM/LLD 19.1.7 for lld-link"
+            LLVM20_PREFIX="$(brew --prefix llvm@20)"
+            [ -x "$LLVM20_PREFIX/bin/llvm-objcopy" ] || { echo "missing preinstalled llvm@20 at $LLVM20_PREFIX" >&2; exit 1; }
+            curl -fsSL --retry 3 --retry-delay 5 "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz" \
+              | tar -xJ -C "$TOOLS_PREFIX/llvm" --strip-components=1 \
+                  --exclude='*.a' --exclude='*lldb*' --exclude='*clangd*' --exclude='*clang-tidy*' --exclude='*/share/*'
+            # EDK2 (CLANG_BIN) uses matching LLVM 19.1.7 clang + lld-link; XNU/Mach-O tools use llvm@20 (20.1.8, supports Mach-O --globalize-symbol).
+            LLVM_PREFIX="$TOOLS_PREFIX/llvm"
+            LLD_PREFIX="$TOOLS_PREFIX/llvm"
+            if [ -w "/usr/local/opt" ]; then
+              ln -sfn "$LLVM20_PREFIX" /usr/local/opt/llvm
+              ln -sfn "$LLD_PREFIX" /usr/local/opt/lld
+            fi
+            # Expose non-compiler LLVM 20 utilities + lld (NOT clang/clang++/ld) on PATH so Xcode clang stays default for XNU/macOS.
+            for tool in llvm-nm llvm-objcopy llvm-objdump llvm-ar llvm-as llvm-dis llvm-ranlib \
+                        llvm-readelf llvm-readobj llvm-strip llvm-size llvm-symbolizer llvm-lib llvm-rc; do
+              [ -x "$LLVM20_PREFIX/bin/$tool" ] && ln -sf "$LLVM20_PREFIX/bin/$tool" "$TOOLS_PREFIX/bin/$tool"
+            done
+            for tool in lld-link ld.lld; do
+              [ -x "$LLD_PREFIX/bin/$tool" ] && ln -sf "$LLD_PREFIX/bin/$tool" "$TOOLS_PREFIX/bin/$tool"
+            done
+
+            echo "==> Fetching prebuilt ipsw (macOS x86_64) and glslang (macOS universal)"
+            curl -fsSL --retry 3 --retry-delay 5 "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz" \
+              | tar -xz -C "$TOOLS_PREFIX/src"
+            install -m 755 "$(find "$TOOLS_PREFIX/src" -type f -name ipsw | head -n 1)" "$TOOLS_PREFIX/bin/ipsw"
+            curl -fsSL --retry 3 --retry-delay 5 "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz" \
+              | tar -xz -C "$TOOLS_PREFIX/glslang"
+            GLSLANG_BIN="$TOOLS_PREFIX/glslang/bin"
+
+            echo "==> Building unifdef, bison, mtools, and dtc from source"
+            (
+              cd "$TOOLS_PREFIX/src"
+              curl -fsSL --retry 3 --retry-delay 5 "https://dotat.at/prog/unifdef/unifdef-2.12.tar.gz" | tar -xz
+              make -C unifdef-2.12 unifdef
+              install -m 755 unifdef-2.12/unifdef "$TOOLS_PREFIX/bin/unifdef"
+
+              curl -fsSL --retry 3 --retry-delay 5 "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz" | tar -xJ
+              (cd bison-3.8.2 && ./configure --prefix="$TOOLS_PREFIX" --disable-nls >/dev/null && make -j4 >/dev/null && make MAKEINFO=true install >/dev/null)
+
+              curl -fsSL --retry 3 --retry-delay 5 "https://ftp.gnu.org/gnu/mtools/mtools-4.0.50.tar.gz" | tar -xz
+              (cd mtools-4.0.50 && ./configure --prefix="$TOOLS_PREFIX" --without-x >/dev/null && make -j4 mtools >/dev/null && install -m 755 mtools "$TOOLS_PREFIX/bin/mtools" && make install-links >/dev/null)
+
+              curl -fsSL --retry 3 --retry-delay 5 "https://mirrors.edge.kernel.org/pub/software/utils/dtc/dtc-1.7.2.tar.xz" | tar -xJ
+              (cd dtc-1.7.2 && PATH="$TOOLS_PREFIX/bin:$PATH" make -j4 NO_PYTHON=1 NO_YAML=1 EXTRA_CFLAGS="-Wno-error" LIBFDT_dep=libfdt/libfdt.a dtc fdtget fdtput >/dev/null && install -m 755 dtc fdtget fdtput "$TOOLS_PREFIX/bin/")
+            )
+            rm -rf "$TOOLS_PREFIX/src"
+
+            RUSTUP_BIN=""
+            if [ -d "/usr/local/opt/rustup/bin" ]; then
+              RUSTUP_BIN="/usr/local/opt/rustup/bin"
+            fi
+            export PATH="$TOOLS_PREFIX/bin:$GLSLANG_BIN:${RUSTUP_BIN:+$RUSTUP_BIN:}$HOME/.cargo/bin:$PATH"
+            {
+              echo "$TOOLS_PREFIX/bin"
+              echo "$GLSLANG_BIN"
+              [ -n "$RUSTUP_BIN" ] && echo "$RUSTUP_BIN"
+              echo "$HOME/.cargo/bin"
+            } >> "$GITHUB_PATH"
+          else
+            brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+            LLVM_PREFIX=$(brew --prefix llvm)
+            LLD_PREFIX=$(brew --prefix lld)
+            BISON_PREFIX=$(brew --prefix bison)
+            # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+            export PATH="$BISON_PREFIX/bin:$HOME/.cargo/bin:$PATH"
+            {
+              echo "$HOME/.cargo/bin"
+              echo "$BISON_PREFIX/bin"
+            } >> "$GITHUB_PATH"
+          fi
+
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+          # Fail fast, naming the tool, before building.
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw unifdef zstd bison glslangValidator; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
+          done
+          if [ "$(uname -m)" = "x86_64" ]; then
+            for t in llvm-nm llvm-objcopy llvm-objdump; do
+              command -v "$t" >/dev/null || { echo "missing x86_64 PATH tool: $t"; ok=0; }
+            done
+            # Smoke-test Mach-O --globalize-symbol support (requires LLVM 20+).
+            echo 'static void f(void) {}' | clang -x c -c - -o /tmp/objcopy_test.o
+            /usr/local/opt/llvm/bin/llvm-objcopy --globalize-symbol=_f /tmp/objcopy_test.o /tmp/objcopy_test_out.o
+            rm -f /tmp/objcopy_test.o /tmp/objcopy_test_out.o
+          fi
+          [ "$ok" = 1 ]
+
+      - name: platform seed
+        id: seed-key
+        env:
+          INPUT_SEED: ${{ inputs.unique_chip_id }}
+          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          INPUT_DATA_GIB: ${{ inputs.data_size_gib }}
+        run: |
+          SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
+          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo "unique_chip_id / UNIXNU_UNIQUE_CHIP_ID must be 8 hex digits, got '$SEED'" >&2
+            exit 1
+          fi
+          if [ -n "$INPUT_DATA_GIB" ] && ! [[ "$INPUT_DATA_GIB" =~ ^[1-9][0-9]*$ ]]; then
+            echo "data_size_gib must be a positive integer GiB, got '$INPUT_DATA_GIB'" >&2
+            exit 1
+          fi
+          if [ -z "$INPUT_SEED" ] && [ -z "$SECRET_SEED" ]; then
+            echo "::notice::Using public default platform seed 00000001 (fresh Data init uses aks-data-identity=2; normal boots default to aks-data-identity=1)."
+          fi
+          python3 - "$SEED" <<'PY'
+          import hashlib, os, sys
+          seed = sys.argv[1].lower()
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('seed=' + seed + '\n')
+              out.write('key=data-seed-v3-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
+          PY
+
+      - uses: actions/cache@v4
+        if: inputs.os == '27'
+        with:
+          path: UniXNU/.cache/apple-auth-deps
+          key: apple-auth-deps-v0.1.3-mbedtls-3.6.2-${{ hashFiles('UniXNU/scripts/apple-auth-compat/anisetted/apple-auth-store-v1-md.patch') }}-${{ inputs.os }}
+
+      - uses: actions/cache/restore@v4
+        id: data-cache
+        if: steps.refs.outputs.uses_seed == 'true'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
+
+      - name: prepare preserved Data seed
+        if: steps.refs.outputs.uses_seed == 'true'
+        env:
+          INIT_DATA: ${{ inputs.init_data }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, urllib.request
+          inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs', {})
+          path = pathlib.Path(os.environ['WORK_DIR']) / 'runtime/data.dbr'
+          url = (inputs.get('data_seed_url') or '').strip()
+          digest = (inputs.get('data_seed_sha256') or '').strip().lower()
+          if url:
+              print('::add-mask::' + url)
+              if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+                  raise SystemExit('A seed URL requires HTTPS and its SHA-256')
+              with urllib.request.urlopen(url, timeout=120) as source:
+                  data = source.read(64 * 1024 * 1024 + 1)
+              if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+                  raise SystemExit('Seed size or SHA-256 mismatch')
+              if path.exists() and path.read_bytes() != data:
+                  raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_bytes(data)
+          if not path.is_file() and os.environ['INIT_DATA'] != 'true':
+              raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
+          PY
+
+      - name: package
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed-key.outputs.seed }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          UNIXNU_DATA_GIB: ${{ inputs.data_size_gib }}
+          GITHUB_TOKEN: ${{ github.token }}
+          INIT_DATA: ${{ inputs.init_data }}
+          OS_PROFILE: ${{ inputs.os }}
+          PAGE_SIZE: ${{ steps.refs.outputs.effective_page }}
+          RAM_TARGET: ${{ inputs.ram }}
+          USES_SEED: ${{ steps.refs.outputs.uses_seed }}
+        run: |
+          if [ -z "$UNIXNU_LAB_PASSWORD" ]; then
+            export UNIXNU_LAB_PASSWORD="password"
+            echo "::warning::UNIXNU_LAB_PASSWORD is not set; using public default password 'password' for user 'unixnu'. Change it after first login!"
+          fi
+          args=(
+            --os "$OS_PROFILE"
+            --page-size "$PAGE_SIZE"
+            --ram "$RAM_TARGET"
+            --gpu-backend native
+            --unixnu ../UniXNU
+            --uefi ../uefi-sheng
+          )
+          if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
+            args+=(--init-data)
+          fi
+          set -o pipefail
+          if ! scripts/package.sh "${args[@]}" 2>&1 | tee /tmp/package.log; then
+            python3 - <<'PY'
+          import re
+          from pathlib import Path
+          lines = [
+              l for l in Path('/tmp/package.log').read_text(errors='replace').splitlines()
+              if 'ld: warning: linking arm64e file' not in l
+          ]
+          err_lines = [l for l in lines if re.search(r'(^|:\s*)(error|fatal error):|Undefined symbols|clang: error|swiftc', l)]
+          parts = []
+          if err_lines:
+              parts.append('=== ERRORS ===\n' + '\n'.join(err_lines[-20:]))
+          parts.append('=== TAIL ===\n' + '\n'.join(lines[-30:]))
+          tail = '\n'.join(parts)[-3500:]
+          tail = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=package.sh failure::{tail}')
+          PY
+            exit 1
+          fi
+          grep -Fq 'static const char wanted[] = "unixnu";' drivers/ShengUfs/RootLayout.h || {
+            echo "ERROR: RootLayout.h was reverted away from unixnu!" >&2
+            exit 1
+          }
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
+
+      - name: installation seed backup
+        if: always() && steps.refs.outputs.uses_seed == 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: installation-seed-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
+          retention-days: 1
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+
+      - name: images
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}${{ inputs.ram == 'all' && '' || format('-{0}', inputs.ram) }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/boot/boot*.img
+            ${{ steps.refs.outputs.work_dir }}/payload/payload.img
+            ${{ steps.refs.outputs.work_dir }}/kernel/kernel.macho
+            ${{ steps.refs.outputs.work_dir }}/package.manifest.json
