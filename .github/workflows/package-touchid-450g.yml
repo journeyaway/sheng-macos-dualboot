@@ -501,6 +501,41 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
 
+      - name: ensure age is available
+        if: steps.refs.outputs.uses_seed == 'true'
+        run: |
+          if ! command -v age >/dev/null 2>&1; then
+            brew install age
+          fi
+
+      - name: restore original 450 GiB Data seed from encrypted archive
+        if: steps.refs.outputs.uses_seed == 'true'
+        env:
+          SEED_AGE_KEY: ${{ secrets.SEED_AGE_KEY }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SEED_AGE_KEY:-}" ]; then
+            echo "SEED_AGE_KEY secret is not configured" >&2
+            exit 1
+          fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          umask 077
+          printf '%s\n' "$SEED_AGE_KEY" > "$tmp/age-key.txt"
+          age -d -i "$tmp/age-key.txt" -o "$tmp/seed-450g.tar" device/seed/seed-450g.tar.age
+          tar -xf "$tmp/seed-450g.tar" -C "$tmp"
+          expected="3fae7648251764134a834c2f1938730c8eeb1079da678606299de49c4426dd31"
+          actual="$(shasum -a 256 "$tmp/data.dbr" | awk '{print $1}')"
+          if [ "$actual" != "$expected" ]; then
+            echo "Original Data seed SHA-256 mismatch: $actual" >&2
+            exit 1
+          fi
+          mkdir -p "$WORK_DIR/runtime"
+          cp "$tmp/data.dbr" "$WORK_DIR/runtime/data.dbr"
+          cp "$tmp/inputs.json" "$WORK_DIR/runtime/inputs.json"
+          echo "Restored original 450 GiB Data seed: $actual"
+
       - name: prepare preserved Data seed
         if: steps.refs.outputs.uses_seed == 'true'
         env:
